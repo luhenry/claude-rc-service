@@ -3,6 +3,12 @@
 #   podman exec -it claude-rc-<project> claude-rc-setup
 set -uo pipefail
 
+# Run without the container's added capability and without a way to gain
+# privileges, like the service does (see the entrypoint).
+if [ "$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)" != 1 ]; then
+  exec setpriv --inh-caps=-all --ambient-caps=-all --no-new-privs "$0" "$@"
+fi
+
 project="${CLAUDE_RC_PROJECT:-main}"
 dir="$HOME/workspace/$project"
 marker="$HOME/.claude-rc/$project.ready"

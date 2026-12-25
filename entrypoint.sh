@@ -4,6 +4,15 @@
 # The container stops (and systemd restarts it) when either process exits.
 set -euo pipefail
 
+# Podman gives the capability the unit adds (CAP_SYS_ADMIN) to this non-root
+# user as an ambient capability. Only the setuid newuidmap/newgidmap helpers
+# need it, and they take it from the bounding set, so drop it from this whole
+# process tree: with it, anything here could remount the read-only host
+# configuration read-write.
+if [ "$(awk '/^CapAmb:/ {print $2}' /proc/self/status)" != 0000000000000000 ]; then
+  exec setpriv --inh-caps=-all --ambient-caps=-all "$0" "$@"
+fi
+
 project="${CLAUDE_RC_PROJECT:-main}"
 dir="$HOME/workspace/$project"
 marker="$HOME/.claude-rc/$project.ready"
@@ -68,7 +77,8 @@ export CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX="${CLAUDE_REMOTE_CONTROL_SESSIO
 
 echo "[claude-rc] starting: claude remote-control ${CLAUDE_RC_ARGS:-} (in $dir)"
 # shellcheck disable=SC2086
-claude remote-control ${CLAUDE_RC_ARGS:-} &
+# no-new-privs: nothing Claude starts can gain privileges through a setuid binary.
+setpriv --no-new-privs claude remote-control ${CLAUDE_RC_ARGS:-} &
 claude_pid=$!
 
 rc=0

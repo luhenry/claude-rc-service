@@ -1,0 +1,23 @@
+# ~/.config/systemd/user/claude-rc-ssh-agent.service
+#
+# SSH agent of the host user, shared with the Claude Remote Control containers
+# through its socket. The private keys stay on the host; a container can ask
+# the agent to authenticate with a key but can never read it.
+[Unit]
+Description=SSH agent shared with the Claude Remote Control containers
+
+[Service]
+# The directory is what the containers mount, so keep it across agent restarts.
+RuntimeDirectory=claude-rc
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment=SSH_AUTH_SOCK=%t/claude-rc/ssh-agent.sock
+ExecStartPre=/usr/bin/rm -f %t/claude-rc/ssh-agent.sock
+ExecStart=/usr/bin/ssh-agent -D -a %t/claude-rc/ssh-agent.sock
+# Load the default keys (~/.ssh/id_*) once the socket is up. This only works
+# for keys without a passphrase; load others by hand with ssh-add after a boot.
+ExecStartPost=-/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -S "$SSH_AUTH_SOCK" ] && exec ssh-add; sleep 0.2; done'
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

@@ -7,7 +7,8 @@ dedicated unprivileged user:
 - a **rootless Podman** container, managed by that user's **systemd user manager** through a Quadlet unit;
 - a **rootless Docker daemon inside the container** for Claude to use (`docker`, `docker compose`, `docker buildx`);
 - one systemd instance = one container = one project folder;
-- all state in `/home/claude/claude-rc` on the host.
+- all state in `/home/claude/claude-rc` on the host;
+- git, gh and SSH configuration set once on the host user and shared **read-only** with every container; SSH keys stay on the host, behind an SSH agent.
 
 ## Host requirements
 
@@ -61,6 +62,15 @@ ls /var/lib/systemd/linger/claude
 sudo loginctl enable-linger claude
 ```
 
+**6. git, gh and the OpenSSH client**, to set up the credentials that are shared with the containers
+
+```sh
+# check: prints four paths
+command -v git gh ssh-agent ssh-add
+# install
+sudo apt-get install -y git gh openssh-client
+```
+
 **Optional: cap what the user can consume** (example values; pick your own)
 
 ```sh
@@ -83,9 +93,11 @@ git clone https://github.com/luhenry/claude-rc-service ~/claude-rc-service && cd
 mkdir -p ~/claude-rc ~/.config/containers/systemd
 podman build -t claude-rc:latest .
 
+mkdir -p ~/.config/systemd/user && cp claude-rc-ssh-agent.service ~/.config/systemd/user/
 cp claude-rc@.container ~/.config/containers/systemd/
 ln -s claude-rc@.container ~/.config/containers/systemd/claude-rc@main.container
 systemctl --user daemon-reload
+systemctl --user enable --now claude-rc-ssh-agent
 systemctl --user start claude-rc@main
 
 podman exec -it claude-rc-main claude-rc-setup   # one time: login + trust/enable prompts
@@ -97,6 +109,88 @@ generated, so there is no `systemctl enable` step.
 
 Then pick the machine/folder in the Claude app (Code tab) or at claude.ai/code and
 start sessions from your phone.
+
+## Credentials: git, gh and SSH
+
+You configure these once, as the host `claude` user. Every container sees them
+read-only, so nothing running inside a container can change them.
+
+| On the host | In the container | Used by |
+| --- | --- | --- |
+| `~/.config/git/` | `/etc/claude-rc/git/` | git (included from the system git config) |
+| `~/.config/gh/` | `/etc/claude-rc/gh/` | gh (`GH_CONFIG_DIR`), and git over HTTPS to GitHub |
+| `~/.ssh/config` | `/etc/claude-rc/ssh/config` | ssh (included from the system SSH config) |
+| `~/.ssh/known_hosts` | `/etc/claude-rc/ssh/known_hosts` | ssh (as a global known-hosts file) |
+| SSH agent socket | `/run/claude-rc/ssh-agent.sock` | ssh (`SSH_AUTH_SOCK`) |
+
+The unit creates any of these that are missing when it starts.
+
+**git.** Keep the configuration in `~/.config/git/config`, not `~/.gitconfig`.
+`git config --global` writes there as long as that file exists and `~/.gitconfig`
+does not:
+
+```sh
+mkdir -p ~/.config/git && touch ~/.config/git/config
+git config --global user.name  "Your Name"
+git config --global user.email "you@example.com"
+```
+
+**gh.** Log in on the host and keep the token in gh's own configuration file, where
+the containers can read it:
+
+```sh
+gh auth login --insecure-storage
+```
+
+Inside the containers, all git access to GitHub uses this token: gh is git's
+credential helper for `https://github.com`, and SSH-style GitHub URLs
+(`git@github.com:owner/repo`, `ssh://git@github.com/...`) are rewritten to HTTPS
+with `url.<base>.insteadOf` in the image's system git config. There is no
+`gh auth setup-git` step, and no SSH key is needed for GitHub.
+
+The token is readable inside the containers; prefer a fine-grained token limited
+to the repositories Claude works on
+(`gh auth login --insecure-storage --with-token < token.txt`).
+
+**SSH.** For hosts other than GitHub. Private keys are never mounted. They stay in the host's `~/.ssh`, and
+`claude-rc-ssh-agent.service` runs an agent that holds them; the containers get
+only the agent's socket. A container can ask the agent to sign with a key but
+cannot read the key.
+
+```sh
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519      # then register the .pub where needed
+ssh-keyscan git.example.com >> ~/.ssh/known_hosts
+systemctl --user restart claude-rc-ssh-agent           # loads ~/.ssh/id_* that have no passphrase
+podman exec claude-rc-main ssh-add -l                  # lists the key from inside the container
+```
+
+- A key with a passphrase has to be loaded by hand after each boot:
+  `SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/claude-rc/ssh-agent.sock ssh-add ~/.ssh/<key>`.
+- While the agent holds a key, anything in a container can authenticate with it.
+  Use a dedicated key, and consider limiting where it may be used
+  (`ssh-add -h git.example.com ~/.ssh/<key>`) or for how long (`ssh-add -t 8h ...`).
+- `~/.ssh/config` and `~/.ssh/known_hosts` are mounted as single files. If a tool
+  replaces one of them instead of editing it in place (most editors, and
+  `ssh-keygen -R`), restart the containers to pick up the new file. The git and
+  gh folders are live.
+- `IdentityFile` lines in `~/.ssh/config` point at files that do not exist in the
+  container. Point them at the `.pub` file and copy that file into
+  `~/claude-rc/.ssh/`, or leave them out and let the agent offer its keys.
+
+Inside a container, `~/.gitconfig` and `~/.ssh/` are still writable and private to
+the containers; settings there are applied on top of the host's.
+
+**How read-only is enforced.** The container holds `CAP_SYS_ADMIN`, which the
+nested Docker daemon needs to start, and that capability is enough to remount a
+read-only folder read-write. So the image has no `sudo`, the entrypoint drops
+the capability from the service's whole process tree, and Claude itself runs
+with no-new-privileges. Docker containers that Claude starts live in a nested
+user namespace, where the kernel keeps these mounts locked read-only. A shell
+you open yourself with `podman exec` still has the capability; `claude-rc-setup`
+drops it.
+
+The gh configuration must be in the format gh has used since version 2.40
+(`gh --version` on the host), because the containers cannot migrate an older one.
 
 ## More projects
 
@@ -124,8 +218,11 @@ CLAUDE_RC_ARGS=--spawn worktree --permission-mode auto
   `localhost` inside the Claude container. To reach one from another device, add
   `PublishPort=3000:3000` to the unit.
 - The daemon runs without cgroup resource limits (`--memory`, `--cpus` are ignored).
-- Tools installed with `apt` inside the container are lost on restart; add
-  durable ones to the `Containerfile` and rebuild.
+- Claude has no root inside the container: there is no `sudo`, and the service
+  runs without capabilities (see "How read-only is enforced"). Add tools to the
+  `Containerfile` and rebuild, or let Claude run them in Docker containers. For a
+  one-off, `podman exec -u 0 claude-rc-<project> apt-get install ...` works from
+  the host until the container restarts.
 
 ## Update
 

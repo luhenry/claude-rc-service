@@ -6,6 +6,8 @@
 #   systemctl --user daemon-reload && systemctl --user start claude-rc@main
 [Unit]
 Description=Claude Code Remote Control (%i)
+Wants=claude-rc-ssh-agent.service
+After=claude-rc-ssh-agent.service
 
 [Container]
 Image=localhost/claude-rc:latest
@@ -16,6 +18,15 @@ RunInit=true
 # everything written under ~/claude-rc stays owned by you on the host.
 UserNS=keep-id:uid=1000,gid=1000
 Volume=%h/claude-rc:/home/ubuntu
+
+# The host user's git, gh and SSH configuration, read-only. Private SSH keys
+# are never mounted: only the config and known_hosts files, plus the socket of
+# the host's SSH agent (claude-rc-ssh-agent.service), which holds the keys.
+Volume=%h/.config/git:/etc/claude-rc/git:ro
+Volume=%h/.config/gh:/etc/claude-rc/gh:ro
+Volume=%h/.ssh/config:/etc/claude-rc/ssh/config:ro
+Volume=%h/.ssh/known_hosts:/etc/claude-rc/ssh/known_hosts:ro
+Volume=%t/claude-rc:/run/claude-rc:ro
 
 # What the nested rootless Docker daemon needs. Under rootless Podman all of
 # this is confined to your user namespace; none of it is a host privilege.
@@ -35,6 +46,11 @@ PodmanArgs=--env CLAUDE_RC_ARGS --stop-timeout 30
 #PublishPort=3000:3000
 
 [Service]
+# Podman refuses to start when a mount source is missing, so create the
+# host-side configuration files and folders if they are not there yet.
+ExecStartPre=/usr/bin/mkdir -p %h/claude-rc %h/.config/git %h/.config/gh %t/claude-rc
+ExecStartPre=/usr/bin/mkdir -p -m 700 %h/.ssh
+ExecStartPre=/usr/bin/touch -a %h/.config/git/config %h/.ssh/config %h/.ssh/known_hosts
 # Optional per-project overrides, e.g. CLAUDE_RC_ARGS=--spawn worktree --permission-mode auto
 EnvironmentFile=-%h/.config/claude-rc/%i.env
 Restart=always

@@ -1,10 +1,10 @@
 #!/bin/bash
 # One-time interactive setup for a project. Run with:
-#   docker exec -it claude-rc-<project> claude-rc-setup
+#   podman exec -it claude-rc-<project> claude-rc-setup
 set -uo pipefail
 
 project="${CLAUDE_RC_PROJECT:-main}"
-dir="/srv/claude/workspace/$project"
+dir="$HOME/workspace/$project"
 marker="$HOME/.claude-rc/$project.ready"
 cd "$dir" || exit 1
 
@@ -26,7 +26,7 @@ echo
 read -r -p "Did Remote Control connect successfully? [y/N] " ok
 if [[ "$ok" =~ ^[Yy] ]]; then
   mkdir -p "$(dirname "$marker")" && touch "$marker"
-  echo "Done. The service picks this up within 30 seconds (journalctl -fu claude-rc@$project)."
+  echo "Done. The service picks this up within 30 seconds (journalctl --user -fu claude-rc@$project)."
 else
   echo "Not marked ready. Fix the problem and run claude-rc-setup again."
   exit 1

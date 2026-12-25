@@ -1,0 +1,45 @@
+# ~/.config/containers/systemd/claude-rc@.container
+#
+# Quadlet template for rootless Podman, run from the systemd *user* manager.
+# One instance = one container = one project folder:
+#   ln -s claude-rc@.container ~/.config/containers/systemd/claude-rc@main.container
+#   systemctl --user daemon-reload && systemctl --user start claude-rc@main
+[Unit]
+Description=Claude Code Remote Control (%i)
+
+[Container]
+Image=localhost/claude-rc:latest
+ContainerName=claude-rc-%i
+RunInit=true
+
+# Map the invoking host user onto the container's `claude` user (1000), so
+# everything written under ~/claude-rc stays owned by you on the host.
+UserNS=keep-id:uid=1000,gid=1000
+Volume=%h/claude-rc:/home/claude
+
+# What the nested rootless Docker daemon needs. Under rootless Podman all of
+# this is confined to your user namespace; none of it is a host privilege.
+#  - SYS_ADMIN: lets newuidmap/newgidmap set up Docker's user namespace
+#  - /dev/net/tun: slirp4netns networking for Docker
+#  - Unmask: Docker containers must be able to mount their own /proc and /sys
+AddCapability=SYS_ADMIN
+AddDevice=/dev/net/tun
+Unmask=ALL
+SecurityLabelDisable=true
+
+Environment=CLAUDE_RC_PROJECT=%i
+# Passed through from the optional env file below, when set.
+PodmanArgs=--env CLAUDE_RC_ARGS --stop-timeout 30
+
+# Uncomment to reach a dev server Claude starts from other devices:
+#PublishPort=3000:3000
+
+[Service]
+# Optional per-project overrides, e.g. CLAUDE_RC_ARGS=--spawn worktree --permission-mode auto
+EnvironmentFile=-%h/.config/claude-rc/%i.env
+Restart=always
+RestartSec=10
+TimeoutStopSec=45
+
+[Install]
+WantedBy=default.target

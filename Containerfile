@@ -5,7 +5,7 @@
 FROM docker.io/library/ubuntu:26.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git gh gnupg openssh-client \
+      ca-certificates curl git gh gnupg openssh-client sudo \
       ripgrep jq less procps unzip build-essential \
       uidmap slirp4netns iptables iproute2 kmod \
     && rm -rf /var/lib/apt/lists/*
@@ -28,12 +28,13 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 # 0-65536, so hand the nested user namespace everything except root (0) and
 # ubuntu itself (1000). That yields a full 0-65535 range inside Docker containers.
 #
-# There is deliberately no sudo: the container holds CAP_SYS_ADMIN for the
-# nested Docker daemon, so root inside it could remount the read-only host
-# configuration read-write. The entrypoint also drops that capability from its
-# own process tree, so nothing Claude runs can do it either.
+# Passwordless sudo is a convenience for Claude (apt install and the like). The
+# container holds CAP_SYS_ADMIN for the nested Docker daemon, so root inside it
+# can remount the read-only host configuration read-write: the read-only mounts
+# guard against accidents, not against a process that deliberately uses sudo.
 RUN printf 'ubuntu:1:999\nubuntu:1001:64536\n' > /etc/subuid \
-    && cp /etc/subuid /etc/subgid
+    && cp /etc/subuid /etc/subgid \
+    && echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ubuntu
 
 # Host-provided configuration. The Quadlet unit mounts the host user's git, gh
 # and SSH configuration read-only under /etc/claude-rc, and the host's SSH agent

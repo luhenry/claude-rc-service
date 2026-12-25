@@ -180,14 +180,14 @@ podman exec claude-rc-main ssh-add -l                  # lists the key from insi
 Inside a container, `~/.gitconfig` and `~/.ssh/` are still writable and private to
 the containers; settings there are applied on top of the host's.
 
-**How read-only is enforced.** The container holds `CAP_SYS_ADMIN`, which the
-nested Docker daemon needs to start, and that capability is enough to remount a
-read-only folder read-write. So the image has no `sudo`, the entrypoint drops
-the capability from the service's whole process tree, and Claude itself runs
-with no-new-privileges. Docker containers that Claude starts live in a nested
-user namespace, where the kernel keeps these mounts locked read-only. A shell
-you open yourself with `podman exec` still has the capability; `claude-rc-setup`
-drops it.
+**How far read-only goes.** The read-only mounts protect the host's
+configuration from ordinary processes in a container, and from Docker
+containers that Claude starts. They do not hold against root inside the
+container: the container has `CAP_SYS_ADMIN`, which the nested Docker daemon
+needs, and that capability is enough to remount a read-only folder read-write.
+The service itself runs without the capability, but Claude has passwordless
+`sudo`, so a process that deliberately uses it can change these host files. To
+close that, remove `sudo` from the `Containerfile`.
 
 The gh configuration must be in the format gh has used since version 2.40
 (`gh --version` on the host), because the containers cannot migrate an older one.
@@ -218,11 +218,8 @@ CLAUDE_RC_ARGS=--spawn worktree --permission-mode auto
   `localhost` inside the Claude container. To reach one from another device, add
   `PublishPort=3000:3000` to the unit.
 - The daemon runs without cgroup resource limits (`--memory`, `--cpus` are ignored).
-- Claude has no root inside the container: there is no `sudo`, and the service
-  runs without capabilities (see "How read-only is enforced"). Add tools to the
-  `Containerfile` and rebuild, or let Claude run them in Docker containers. For a
-  one-off, `podman exec -u 0 claude-rc-<project> apt-get install ...` works from
-  the host until the container restarts.
+- Claude has passwordless `sudo` inside the container. Tools installed with `apt`
+  are lost on restart; add durable ones to the `Containerfile` and rebuild.
 
 ## Update
 

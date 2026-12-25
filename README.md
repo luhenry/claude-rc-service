@@ -148,6 +148,11 @@ credential helper for `https://github.com`, and SSH-style GitHub URLs
 with `url.<base>.insteadOf` in the image's system git config. There is no
 `gh auth setup-git` step, and no SSH key is needed for GitHub.
 
+Gists work the same way: `gh gist create`, `gh gist list` and `gh gist clone` use
+this token, and so does git access to `gist.github.com`. The token needs the
+`gist` scope, which `gh auth login` requests by default; a token you paste in
+must include it.
+
 The token is readable inside the containers; prefer a fine-grained token limited
 to the repositories Claude works on
 (`gh auth login --insecure-storage --with-token < token.txt`).

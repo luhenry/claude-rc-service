@@ -1,24 +1,85 @@
 # Always-on Claude Code Remote Control server (rootless Podman + Quadlet)
 
-Keeps `claude remote-control` running on a dedicated machine, entirely as an
-unprivileged user:
+Keeps `claude remote-control` running on a dedicated machine, entirely as a
+dedicated unprivileged user:
 
-- a **rootless Podman** container, managed by the **systemd user manager** through a Quadlet unit;
+- a locked-down host user, `claude`, with no password, no login shell and no sudo;
+- a **rootless Podman** container, managed by that user's **systemd user manager** through a Quadlet unit;
 - a **rootless Docker daemon inside the container** for Claude to use (`docker`, `docker compose`, `docker buildx`);
 - one systemd instance = one container = one project folder;
-- all state in `~/claude-rc` on the host, owned by your user.
-
-Nothing here needs root on the host except enabling lingering once.
+- all state in `/home/claude/claude-rc` on the host.
 
 ## Host requirements
 
-- Podman with Quadlet and template-unit support (tested with Podman 4.9.3).
-- A subordinate ID range of at least 65536 for your user in `/etc/subuid` and `/etc/subgid`.
-- `/dev/net/tun` usable by your user (the default on most distributions).
+Run these from an admin account. Each requirement has a check and, if the check
+fails, a command to fix it. Package commands are for Debian/Ubuntu.
 
-## Install (as your normal user)
+**1. Podman with Quadlet and the rootless helpers** (tested with Podman 4.9.3)
 
 ```sh
+# check: prints a version and three paths
+podman --version && ls /usr/lib/systemd/user-generators/podman-user-generator && command -v newuidmap slirp4netns
+# install
+sudo apt-get update && sudo apt-get install -y podman uidmap slirp4netns passt
+```
+
+**2. A dedicated, locked-down `claude` user**
+
+```sh
+# check: prints "ok" if the user is in no extra group, has a locked password, a private home and no login shell
+u=claude; [ "$(id -Gn $u)" = "$u" ] && sudo passwd -S $u | grep -q " L " && [ "$(stat -c %a /home/$u)" = 700 ] && [ "$(getent passwd $u | cut -d: -f7)" = /usr/sbin/nologin ] && echo ok
+# check: must say the user is not allowed to run sudo
+sudo -l -U claude
+# install
+sudo useradd --create-home --shell /usr/sbin/nologin claude && sudo chmod 700 /home/claude
+```
+
+**3. A subordinate ID range of at least 65536 for that user**
+
+```sh
+# check: one line per file, third field >= 65536 (useradd normally adds these)
+grep '^claude:' /etc/subuid /etc/subgid
+# install: pick a range that no other line in those files overlaps
+sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 claude
+```
+
+**4. `/dev/net/tun` usable by that user**
+
+```sh
+# check: prints "ok"
+sudo -u claude test -r /dev/net/tun -a -w /dev/net/tun && echo ok
+# install
+sudo modprobe tun && echo tun | sudo tee /etc/modules-load.d/tun.conf
+```
+
+**5. Lingering, so the user's services start at boot without a login**
+
+```sh
+# check: the file exists
+ls /var/lib/systemd/linger/claude
+# install
+sudo loginctl enable-linger claude
+```
+
+**Optional: cap what the user can consume** (example values; pick your own)
+
+```sh
+sudo systemctl set-property user-$(id -u claude).slice MemoryMax=16G CPUQuota=400% TasksMax=8192
+```
+
+## Install
+
+The `claude` user cannot log in, so open a shell as that user from your admin
+account. Everything else in this README runs inside that shell.
+
+```sh
+sudo -u claude -H env XDG_RUNTIME_DIR=/run/user/$(id -u claude) \
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u claude)/bus \
+  bash -c 'cd && exec bash'
+```
+
+```sh
+git clone https://github.com/luhenry/claude-rc-service ~/claude-rc-service && cd ~/claude-rc-service
 mkdir -p ~/claude-rc ~/.config/containers/systemd
 podman build -t claude-rc:latest .
 
@@ -26,8 +87,6 @@ cp claude-rc@.container ~/.config/containers/systemd/
 ln -s claude-rc@.container ~/.config/containers/systemd/claude-rc@main.container
 systemctl --user daemon-reload
 systemctl --user start claude-rc@main
-
-sudo loginctl enable-linger "$USER"   # start at boot and keep running after logout
 
 podman exec -it claude-rc-main claude-rc-setup   # one time: login + trust/enable prompts
 journalctl --user -fu claude-rc@main
@@ -84,4 +143,10 @@ systemctl --user stop 'claude-rc@*'
 rm ~/.config/containers/systemd/claude-rc@*.container && systemctl --user daemon-reload
 podman unshare rm -rf ~/claude-rc     # plain rm cannot remove Docker's sub-UID-owned layers
 podman rmi claude-rc:latest
+```
+
+To remove the account as well, leave that shell and run from the admin account:
+
+```sh
+sudo loginctl disable-linger claude && sudo userdel -r claude
 ```

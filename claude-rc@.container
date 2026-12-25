@@ -12,10 +12,10 @@ Image=localhost/claude-rc:latest
 ContainerName=claude-rc-%i
 RunInit=true
 
-# Map the invoking host user onto the container's `claude` user (1000), so
+# Map the invoking host user onto the container's `ubuntu` user (1000), so
 # everything written under ~/claude-rc stays owned by you on the host.
 UserNS=keep-id:uid=1000,gid=1000
-Volume=%h/claude-rc:/home/claude
+Volume=%h/claude-rc:/home/ubuntu
 
 # What the nested rootless Docker daemon needs. Under rootless Podman all of
 # this is confined to your user namespace; none of it is a host privilege.
